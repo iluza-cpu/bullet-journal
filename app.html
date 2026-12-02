@@ -435,6 +435,8 @@
             background: var(--bg);
             color: var(--text);
             outline: none;
+            -webkit-user-select: text;
+            user-select: text;
         }
         input[type="text"]::placeholder, input[type="password"]::placeholder { color: var(--text-muted); }
 
@@ -646,7 +648,7 @@
                     <img id="img-daily">
                     <button onclick="clearImage('daily')">✕</button>
                 </div>
-                <input type="text" id="text-daily" placeholder="일정이나 메모 입력..." onkeypress="if(event.key==='Enter') addData('daily')">
+                <input type="text" id="text-daily" lang="ko" inputmode="text" enterkeyhint="done" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="일정이나 메모 입력..." onkeydown="handleEnterKey(event, 'daily')">
                 <button class="action-btn" onclick="addData('daily')">추가</button>
             </div>
         </div>
@@ -692,7 +694,7 @@
                     <img id="img-monthly">
                     <button onclick="clearImage('monthly')">✕</button>
                 </div>
-                <input type="text" id="text-monthly" placeholder="이달의 목표 입력..." onkeypress="if(event.key==='Enter') addData('monthly')">
+                <input type="text" id="text-monthly" lang="ko" inputmode="text" enterkeyhint="done" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="이달의 목표 입력..." onkeydown="handleEnterKey(event, 'monthly')">
                 <button class="action-btn" onclick="addData('monthly')">추가</button>
             </div>
         </div>
@@ -714,7 +716,7 @@
                     <img id="img-notes">
                     <button onclick="clearImage('notes')">✕</button>
                 </div>
-                <input type="text" id="text-notes" placeholder="떠오른 생각이나 아이디어..." onkeypress="if(event.key==='Enter') addData('notes')">
+                <input type="text" id="text-notes" lang="ko" inputmode="text" enterkeyhint="done" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="떠오른 생각이나 아이디어..." onkeydown="handleEnterKey(event, 'notes')">
                 <button class="action-btn" onclick="addData('notes')">추가</button>
             </div>
         </div>
@@ -775,12 +777,48 @@
     let editDebounceTimer = null;
     let isSyncing = false;
     const DAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'];
+    const SYSTEM_KEYS = ['bj_theme', 'bj_gh_repo', 'bj_gh_token', 'bj_deleted_ids', 'bj_last_sync', 'bj_sync_interval', 'bj_alarm_time', 'bj_local_modified_at'];
 
     const getStr = (d) => {
         const ofs = d.getTimezoneOffset() * 60000;
         return new Date(d.getTime() - ofs).toISOString().split('T')[0];
     };
     const getMonthStr = (d) => getStr(d).substring(0, 7);
+
+    // 한글 IME 조합 중 엔터 입력 시 중복/깨짐 방지
+    function handleEnterKey(event, viewId) {
+        if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) {
+            event.preventDefault();
+            addData(viewId);
+        }
+    }
+
+    // 앱 첫 실행 시 안드로이드 WebView 한글 IME 연결 워밍업
+    function initKoreanImeFix() {
+        const inputs = document.querySelectorAll('input[type="text"]');
+        inputs.forEach(inp => {
+            inp.addEventListener('touchstart', () => {
+                if (document.activeElement !== inp) {
+                    inp.focus();
+                }
+            }, { passive: true });
+        });
+        setTimeout(() => {
+            const firstInput = document.getElementById('text-daily');
+            if (firstInput) {
+                firstInput.focus({ preventScroll: true });
+                setTimeout(() => firstInput.blur(), 80);
+            }
+        }, 350);
+    }
+
+    // 사용자가 실제로 기록을 추가/수정/삭제한 시각 기록 (최근 사용 기기 판별용)
+    function markLocalModified() {
+        localStorage.setItem('bj_local_modified_at', String(Date.now()));
+    }
+    function getLocalModifiedAt() {
+        return parseInt(localStorage.getItem('bj_local_modified_at') || '0', 10);
+    }
 
     function showToast(msg, duration = 2200) {
         const t = document.getElementById('sync-toast');
@@ -802,7 +840,7 @@
     }
 
     // =========================================================
-    // 1. 안드로이드 로컬 알림 기능 (Cordova Local Notification)
+    // 1. 안드로이드 로컬 알림 기능
     // =========================================================
     function getNotifId(rawId) {
         return Math.abs(Math.floor(Number(rawId) % 2147483000));
@@ -816,7 +854,7 @@
     }
 
     function scheduleTaskNotification(item, dateStr) {
-        if (!item || !item.alarm || item.status === 'completed') return;
+        if (!item || !item.alarm || item.status === 'completed' || item.status === 'migrated_completed') return;
         if (!(window.cordova && cordova.plugins && cordova.plugins.notification && cordova.plugins.notification.local)) return;
 
         const timeStr = item.alarmTime || localStorage.getItem('bj_alarm_time') || '09:00';
@@ -860,6 +898,7 @@
     }
 
     document.addEventListener('deviceready', () => {
+        initKoreanImeFix();
         if (window.cordova && cordova.plugins && cordova.plugins.notification && cordova.plugins.notification.local) {
             cordova.plugins.notification.local.hasPermission(granted => {
                 if (!granted) cordova.plugins.notification.local.requestPermission();
@@ -872,7 +911,6 @@
     // 2. 좌우 스와이프로 날짜 / 달 넘기기
     // =========================================================
     function initPageSwipeNavigation() {
-        // 데일리 뷰: 빈 영역 스와이프 시 이전/다음 날짜 이동 (항목 줄 위 스와이프는 삭제 기능 유지)
         const dailyMain = document.getElementById('daily-main-area');
         let dStartX = 0, dStartY = 0, dIgnore = false;
 
@@ -892,7 +930,6 @@
             }
         }, { passive: true });
 
-        // 먼슬리 뷰: 달력 영역 스와이프 시 이전/다음 달 이동
         const calArea = document.getElementById('monthly-cal-swipe');
         let mStartX = 0, mStartY = 0;
 
@@ -912,7 +949,7 @@
     }
 
     // =========================================================
-    // 3. GitHub 양방향 스마트 동기화 및 주기적 자동 연동
+    // 3. GitHub 최근 사용 기기 기준 동기화
     // =========================================================
     function getDeletedIds() {
         return JSON.parse(localStorage.getItem('bj_deleted_ids') || '[]');
@@ -975,7 +1012,7 @@
         clearTimeout(editDebounceTimer);
         editDebounceTimer = setTimeout(() => {
             syncWithGitHub(true);
-        }, 3000);
+        }, 2500);
     }
 
     document.addEventListener('visibilitychange', () => {
@@ -1008,50 +1045,36 @@
 
     function collectLocalJournalData() {
         const entries = {};
-        const ignoreKeys = ['bj_theme', 'bj_gh_repo', 'bj_gh_token', 'bj_deleted_ids', 'bj_last_sync', 'bj_sync_interval', 'bj_alarm_time'];
         for (let i = 0; i < localStorage.length; i++) {
             const k = localStorage.key(i);
-            if (k && k.startsWith('bj_') && !ignoreKeys.includes(k)) {
+            if (k && k.startsWith('bj_') && !SYSTEM_KEYS.includes(k)) {
                 try {
                     entries[k] = JSON.parse(localStorage.getItem(k) || '[]');
                 } catch (e) {}
             }
         }
-        return { deletedIds: getDeletedIds(), entries };
+        return {
+            lastModifiedAt: getLocalModifiedAt(),
+            deletedIds: getDeletedIds(),
+            entries
+        };
     }
 
-    function mergeJournalData(localObj, remoteObj) {
-        const delSet = new Set([...(localObj.deletedIds || []), ...(remoteObj.deletedIds || [])]);
-        const mergedEntries = {};
-        const allKeys = new Set([
-            ...Object.keys(localObj.entries || {}),
-            ...Object.keys(remoteObj.entries || {})
-        ]);
+    function replaceLocalJournalData(remoteObj) {
+        const keysToRemove = [];
+        for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith('bj_') && !SYSTEM_KEYS.includes(k)) {
+                keysToRemove.push(k);
+            }
+        }
+        keysToRemove.forEach(k => localStorage.removeItem(k));
 
-        allKeys.forEach(key => {
-            const lArr = (localObj.entries && localObj.entries[key]) || [];
-            const rArr = (remoteObj.entries && remoteObj.entries[key]) || [];
-            const itemMap = new Map();
-
-            [...rArr, ...lArr].forEach(item => {
-                if (!item || delSet.has(item.id)) return;
-                const existing = itemMap.get(item.id);
-                if (!existing) {
-                    itemMap.set(item.id, item);
-                } else {
-                    const exTime = existing.updatedAt || 0;
-                    const newTime = item.updatedAt || 0;
-                    if (newTime >= exTime) itemMap.set(item.id, item);
-                }
-            });
-
-            mergedEntries[key] = Array.from(itemMap.values()).sort((a, b) => (a.id || 0) - (b.id || 0));
+        localStorage.setItem('bj_deleted_ids', JSON.stringify(remoteObj.deletedIds || []));
+        Object.keys(remoteObj.entries || {}).forEach(k => {
+            localStorage.setItem(k, JSON.stringify(remoteObj.entries[k]));
         });
-
-        return {
-            deletedIds: Array.from(delSet).slice(-1000),
-            entries: mergedEntries
-        };
+        localStorage.setItem('bj_local_modified_at', String(remoteObj.lastModifiedAt || Date.now()));
     }
 
     async function syncWithGitHub(silent = false) {
@@ -1073,7 +1096,7 @@
         };
 
         try {
-            let remoteData = { deletedIds: [], entries: {} };
+            let remoteData = null;
             let fileSha = null;
 
             const getRes = await fetch(apiUrl, { headers, cache: 'no-store' });
@@ -1091,26 +1114,36 @@
             }
 
             const localData = collectLocalJournalData();
-            const merged = mergeJournalData(localData, remoteData);
+            const remoteTime = remoteData ? (remoteData.lastModifiedAt || 0) : 0;
+            const localTime = localData.lastModifiedAt || 0;
+            let syncResultMsg = '동기화 완료';
 
-            localStorage.setItem('bj_deleted_ids', JSON.stringify(merged.deletedIds));
-            Object.keys(merged.entries).forEach(k => {
-                localStorage.setItem(k, JSON.stringify(merged.entries[k]));
-            });
+            if (remoteData && remoteTime > localTime) {
+                // 다른 기기가 더 최근에 사용됨 -> 원격 데이터로 완전 덮어쓰기
+                replaceLocalJournalData(remoteData);
+                syncResultMsg = '최신 기기 데이터 불러옴';
+            } else if (!remoteData || localTime > remoteTime) {
+                // 현재 기기가 더 최근에 사용됨 -> 현재 기기 데이터를 GitHub에 업로드
+                const payload = {
+                    ...localData,
+                    lastModifiedAt: localTime || Date.now()
+                };
+                const putBody = {
+                    message: 'Sync bullet journal data',
+                    content: utf8ToBase64(JSON.stringify(payload))
+                };
+                if (fileSha) putBody.sha = fileSha;
 
-            const putBody = {
-                message: 'Sync bullet journal data',
-                content: utf8ToBase64(JSON.stringify(merged))
-            };
-            if (fileSha) putBody.sha = fileSha;
-
-            const putRes = await fetch(apiUrl, {
-                method: 'PUT',
-                headers: { ...headers, 'Content-Type': 'application/json' },
-                body: JSON.stringify(putBody)
-            });
-
-            if (!putRes.ok) throw new Error('GitHub 업로드 실패');
+                const putRes = await fetch(apiUrl, {
+                    method: 'PUT',
+                    headers: { ...headers, 'Content-Type': 'application/json' },
+                    body: JSON.stringify(putBody)
+                });
+                if (!putRes.ok) throw new Error('GitHub 업로드 실패');
+                syncResultMsg = '현재 기기 데이터 업로드됨';
+            } else {
+                syncResultMsg = '이미 최신 상태입니다';
+            }
 
             const nowStr = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
             localStorage.setItem('bj_last_sync', nowStr);
@@ -1121,7 +1154,7 @@
             renderNotes();
             rescheduleAllOpenNotifications();
 
-            if (!silent) showToast(`✔ 동기화 완료 (${nowStr})`);
+            if (!silent) showToast(`✔ ${syncResultMsg} (${nowStr})`);
         } catch (err) {
             if (!silent) {
                 showToast('✕ 동기화 오류');
@@ -1143,7 +1176,7 @@
     }
 
     // =========================================================
-    // 4. 기본 불렛저널 기능
+    // 4. 기본 불렛저널 기능 + 이관 항목 연동 완료 처리
     // =========================================================
     function updateDateBadge() {
         const val = document.getElementById('input-date-daily').value;
@@ -1211,10 +1244,22 @@
                 let changed = false;
                 pData.forEach(item => {
                     if (item.type === 'task' && item.status === 'open') {
+                        const groupId = item.groupId || item.id;
+                        item.groupId = groupId;
                         item.status = 'migrated';
                         item.updatedAt = Date.now();
                         changed = true;
-                        tDailyData.push({ id: Date.now() + Math.random(), type: 'task', status: 'open', text: item.text, image: item.image, alarm: item.alarm, alarmTime: item.alarmTime, updatedAt: Date.now() });
+                        tDailyData.push({
+                            id: Date.now() + Math.random(),
+                            groupId: groupId,
+                            type: 'task',
+                            status: 'open',
+                            text: item.text,
+                            image: item.image,
+                            alarm: item.alarm,
+                            alarmTime: item.alarmTime,
+                            updatedAt: Date.now()
+                        });
                         dailyMigrated = true;
                     }
                 });
@@ -1226,10 +1271,20 @@
                 let changed = false;
                 pData.forEach(item => {
                     if (item.type === 'task' && item.status === 'open') {
+                        const groupId = item.groupId || item.id;
+                        item.groupId = groupId;
                         item.status = 'migrated';
                         item.updatedAt = Date.now();
                         changed = true;
-                        tMonthData.push({ id: Date.now() + Math.random(), type: 'task', status: 'open', text: item.text, image: item.image, updatedAt: Date.now() });
+                        tMonthData.push({
+                            id: Date.now() + Math.random(),
+                            groupId: groupId,
+                            type: 'task',
+                            status: 'open',
+                            text: item.text,
+                            image: item.image,
+                            updatedAt: Date.now()
+                        });
                         monthMigrated = true;
                     }
                 });
@@ -1238,6 +1293,58 @@
         }
         if (dailyMigrated) localStorage.setItem('bj_' + today, JSON.stringify(tDailyData));
         if (monthMigrated) localStorage.setItem('bj_month_' + thisMonth, JSON.stringify(tMonthData));
+        if (dailyMigrated || monthMigrated) {
+            markLocalModified();
+            triggerDebouncedAutoSync();
+        }
+    }
+
+    function syncMigratedGroupCompletion(groupId, isNowCompleted, currentStorageKey, currentItemId) {
+        if (!groupId) return;
+        const isMonthly = currentStorageKey.startsWith('bj_month_');
+        const nowMs = Date.now();
+
+        for (let i = 0; i < localStorage.length; i++) {
+            const key = localStorage.key(i);
+            if (!key) continue;
+            const matchScope = isMonthly
+                ? key.startsWith('bj_month_')
+                : (key.startsWith('bj_2') && key.length === 13);
+            if (!matchScope) continue;
+
+            try {
+                let list = JSON.parse(localStorage.getItem(key) || '[]');
+                let changed = false;
+                list.forEach(item => {
+                    if (item.groupId === groupId && !(key === currentStorageKey && item.id === currentItemId)) {
+                        if (isNowCompleted) {
+                            if (item.status === 'migrated') {
+                                item.status = 'migrated_completed';
+                                item.updatedAt = nowMs;
+                                changed = true;
+                            } else if (item.status === 'open') {
+                                item.status = 'completed';
+                                item.updatedAt = nowMs;
+                                cancelTaskNotification(item.id);
+                                changed = true;
+                            }
+                        } else {
+                            if (item.status === 'migrated_completed') {
+                                item.status = 'migrated';
+                                item.updatedAt = nowMs;
+                                changed = true;
+                            } else if (item.status === 'completed') {
+                                item.status = 'open';
+                                item.updatedAt = nowMs;
+                                if (!isMonthly) scheduleTaskNotification(item, key.substring(3));
+                                changed = true;
+                            }
+                        }
+                    }
+                });
+                if (changed) localStorage.setItem(key, JSON.stringify(list));
+            } catch (e) {}
+        }
     }
 
     function renderGenericList(data, listId, storageKey, renderCallback, isNote = false) {
@@ -1248,7 +1355,7 @@
 
         data.forEach(item => {
             const li = document.createElement('li');
-            const isCompleted = item.status === 'completed';
+            const isCompleted = item.status === 'completed' || item.status === 'migrated_completed';
             li.className = isCompleted ? 'completed' : '';
 
             const deleteItem = () => {
@@ -1257,6 +1364,7 @@
                 let newData = JSON.parse(localStorage.getItem(storageKey) || '[]');
                 newData = newData.filter(i => i.id !== item.id);
                 localStorage.setItem(storageKey, JSON.stringify(newData));
+                markLocalModified();
                 renderCallback();
                 triggerDebouncedAutoSync();
             };
@@ -1279,8 +1387,10 @@
             b.className = 'bullet ' + (isNoteType ? 'note' : '');
             if (isNoteType) {
                 b.innerText = isCompleted ? '✕' : '—';
+            } else if (item.status === 'migrated' || item.status === 'migrated_completed') {
+                b.innerText = '›';
             } else {
-                b.innerText = isCompleted ? '✕' : (item.status === 'migrated' ? '›' : '•');
+                b.innerText = isCompleted ? '✕' : '•';
             }
 
             const t = document.createElement('div');
@@ -1350,12 +1460,31 @@
                 let newData = JSON.parse(localStorage.getItem(storageKey) || '[]');
                 let tgt = newData.find(i => i.id === item.id);
                 if (!tgt) return;
-                tgt.status = tgt.status === 'completed' ? 'open' : 'completed';
+
+                let isNowCompleted = false;
+                if (tgt.status === 'migrated') {
+                    tgt.status = 'migrated_completed';
+                    isNowCompleted = true;
+                } else if (tgt.status === 'migrated_completed') {
+                    tgt.status = 'migrated';
+                    isNowCompleted = false;
+                } else if (tgt.status === 'completed') {
+                    tgt.status = 'open';
+                    isNowCompleted = false;
+                } else {
+                    tgt.status = 'completed';
+                    isNowCompleted = true;
+                }
                 tgt.updatedAt = Date.now();
                 localStorage.setItem(storageKey, JSON.stringify(newData));
+                markLocalModified();
 
-                if (tgt.status === 'completed') cancelTaskNotification(tgt.id);
-                else if (storageKey.startsWith('bj_2')) scheduleTaskNotification(tgt, storageKey.substring(3));
+                if (isNowCompleted) cancelTaskNotification(tgt.id);
+                else if (storageKey.startsWith('bj_2') && tgt.status === 'open') scheduleTaskNotification(tgt, storageKey.substring(3));
+
+                if (tgt.groupId) {
+                    syncMigratedGroupCompletion(tgt.groupId, isNowCompleted, storageKey, tgt.id);
+                }
 
                 renderCallback();
                 triggerDebouncedAutoSync();
@@ -1406,7 +1535,7 @@
             const isToday = dateStr === todayStr;
 
             const dailyData = JSON.parse(localStorage.getItem('bj_' + dateStr) || '[]');
-            const openTasks = dailyData.filter(item => item.status !== 'completed').length;
+            const openTasks = dailyData.filter(item => item.status !== 'completed' && item.status !== 'migrated_completed').length;
             let dotsHtml = '';
             for (let d = 0; d < Math.min(openTasks, 5); d++) {
                 dotsHtml += '<div class="cal-dot"></div>';
@@ -1452,12 +1581,12 @@
             const alarmTime = localStorage.getItem('bj_alarm_time') || '09:00';
             const useAlarm = type === 'task' && alarmEnabledForInput;
             storageKey = 'bj_' + targetDate;
-            newItem = { id: nowMs, type, status: 'open', text: txt, image: img, alarm: useAlarm, alarmTime, updatedAt: nowMs };
+            newItem = { id: nowMs, groupId: nowMs, type, status: 'open', text: txt, image: img, alarm: useAlarm, alarmTime, updatedAt: nowMs };
             if (useAlarm) scheduleTaskNotification(newItem, targetDate);
         } else if (viewId === 'monthly') {
             const targetMonth = getMonthStr(currMonth);
             storageKey = 'bj_month_' + targetMonth;
-            newItem = { id: nowMs, type: 'task', status: 'open', text: txt, image: img, updatedAt: nowMs };
+            newItem = { id: nowMs, groupId: nowMs, type: 'task', status: 'open', text: txt, image: img, updatedAt: nowMs };
         } else if (viewId === 'notes') {
             storageKey = 'bj_notes';
             newItem = { id: nowMs, type: 'note', status: 'open', text: txt, image: img, dateStr: getStr(now) + ' ' + String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0'), updatedAt: nowMs };
@@ -1466,6 +1595,7 @@
         const data = JSON.parse(localStorage.getItem(storageKey) || '[]');
         data.push(newItem);
         localStorage.setItem(storageKey, JSON.stringify(data));
+        markLocalModified();
 
         txtInput.value = '';
         clearImage(viewId);
@@ -1479,18 +1609,20 @@
         triggerDebouncedAutoSync();
     }
 
-    window.onload = () => {
+    window.onload = async () => {
         applySavedTheme();
-        autoMigrate();
         initPageSwipeNavigation();
+        initKoreanImeFix();
         setupAutoSyncTimer();
         switchView('daily');
 
-        // 자동 동기화가 켜져 있으면 앱 시작 시 최신 데이터 불러오기
-        const mins = parseInt(localStorage.getItem('bj_sync_interval') || '0', 10);
-        if (mins > 0 && localStorage.getItem('bj_gh_token')) {
-            syncWithGitHub(true);
+        // 동기화가 설정되어 있으면 이관(autoMigrate)보다 먼저 최신 기기 데이터를 불러옴
+        if (localStorage.getItem('bj_gh_token')) {
+            await syncWithGitHub(true);
         }
+        autoMigrate();
+        renderDaily();
+        renderMonthly();
     };
 </script>
 </body>
