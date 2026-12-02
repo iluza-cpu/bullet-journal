@@ -542,6 +542,8 @@
             border-radius: 8px;
             width: 100%;
             max-width: 420px;
+            max-height: 90vh;
+            overflow-y: auto;
             padding: 20px;
             display: flex;
             flex-direction: column;
@@ -596,7 +598,7 @@
                         <span class="icon">→</span>
                     </div>
                     <div class="index-card" onclick="openSyncModal()">
-                        <div class="desc"><strong>동기화 및 알림 설정</strong><p id="sync-status-desc">GitHub 자동 연동 주기 및 기본 알림 시간 설정</p></div>
+                        <div class="desc"><strong>동기화 · 알림 · 위젯 설정</strong><p id="sync-status-desc">GitHub 연동, 알림 시간, 위젯 투명도 설정</p></div>
                         <span class="icon">⚙</span>
                     </div>
                 </div>
@@ -648,7 +650,7 @@
                     <img id="img-daily">
                     <button onclick="clearImage('daily')">✕</button>
                 </div>
-                <input type="text" id="text-daily" lang="ko" inputmode="text" enterkeyhint="done" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="일정이나 메모 입력..." onkeydown="handleEnterKey(event, 'daily')">
+                <input type="text" id="text-daily" lang="ko" inputmode="text" enterkeyhint="done" placeholder="일정이나 메모 입력..." onkeydown="handleEnterKey(event, 'daily')">
                 <button class="action-btn" onclick="addData('daily')">추가</button>
             </div>
         </div>
@@ -694,7 +696,7 @@
                     <img id="img-monthly">
                     <button onclick="clearImage('monthly')">✕</button>
                 </div>
-                <input type="text" id="text-monthly" lang="ko" inputmode="text" enterkeyhint="done" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="이달의 목표 입력..." onkeydown="handleEnterKey(event, 'monthly')">
+                <input type="text" id="text-monthly" lang="ko" inputmode="text" enterkeyhint="done" placeholder="이달의 목표 입력..." onkeydown="handleEnterKey(event, 'monthly')">
                 <button class="action-btn" onclick="addData('monthly')">추가</button>
             </div>
         </div>
@@ -716,7 +718,7 @@
                     <img id="img-notes">
                     <button onclick="clearImage('notes')">✕</button>
                 </div>
-                <input type="text" id="text-notes" lang="ko" inputmode="text" enterkeyhint="done" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="떠오른 생각이나 아이디어..." onkeydown="handleEnterKey(event, 'notes')">
+                <input type="text" id="text-notes" lang="ko" inputmode="text" enterkeyhint="done" placeholder="떠오른 생각이나 아이디어..." onkeydown="handleEnterKey(event, 'notes')">
                 <button class="action-btn" onclick="addData('notes')">추가</button>
             </div>
         </div>
@@ -732,10 +734,18 @@
 
 </div>
 
-<!-- GitHub 동기화 및 알림 설정 모달 -->
+<!-- 동기화 · 알림 · 위젯 설정 모달 -->
 <div class="modal-overlay" id="sync-modal">
     <div class="modal-box">
-        <h3>동기화 및 알림 설정</h3>
+        <h3>동기화 · 알림 · 위젯 설정</h3>
+        <div>
+            <label>홈 화면 위젯 배경 투명도 (앱 ◐ 테마 자동 연동)</label>
+            <select id="widget-opacity" class="modal-select">
+                <option value="semi">반투명 (약 80%, 추천)</option>
+                <option value="opaque">불투명 (100%)</option>
+                <option value="trans">투명 (약 30%)</option>
+            </select>
+        </div>
         <div>
             <label>GitHub 저장소 경로 (아이디/저장소이름)</label>
             <input type="text" id="gh-repo" placeholder="iluza-cpu/bullet-journal">
@@ -777,7 +787,11 @@
     let editDebounceTimer = null;
     let isSyncing = false;
     const DAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'];
-    const SYSTEM_KEYS = ['bj_theme', 'bj_gh_repo', 'bj_gh_token', 'bj_deleted_ids', 'bj_last_sync', 'bj_sync_interval', 'bj_alarm_time', 'bj_local_modified_at'];
+    const SYSTEM_KEYS = [
+        'bj_theme', 'bj_gh_repo', 'bj_gh_token', 'bj_deleted_ids',
+        'bj_last_sync', 'bj_sync_interval', 'bj_alarm_time',
+        'bj_local_modified_at', 'bj_widget_opacity'
+    ];
 
     const getStr = (d) => {
         const ofs = d.getTimezoneOffset() * 60000;
@@ -785,7 +799,6 @@
     };
     const getMonthStr = (d) => getStr(d).substring(0, 7);
 
-    // 한글 IME 조합 중 엔터 입력 시 중복/깨짐 방지
     function handleEnterKey(event, viewId) {
         if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) {
             event.preventDefault();
@@ -793,26 +806,6 @@
         }
     }
 
-    // 앱 첫 실행 시 안드로이드 WebView 한글 IME 연결 워밍업
-    function initKoreanImeFix() {
-        const inputs = document.querySelectorAll('input[type="text"]');
-        inputs.forEach(inp => {
-            inp.addEventListener('touchstart', () => {
-                if (document.activeElement !== inp) {
-                    inp.focus();
-                }
-            }, { passive: true });
-        });
-        setTimeout(() => {
-            const firstInput = document.getElementById('text-daily');
-            if (firstInput) {
-                firstInput.focus({ preventScroll: true });
-                setTimeout(() => firstInput.blur(), 80);
-            }
-        }, 350);
-    }
-
-    // 사용자가 실제로 기록을 추가/수정/삭제한 시각 기록 (최근 사용 기기 판별용)
     function markLocalModified() {
         localStorage.setItem('bj_local_modified_at', String(Date.now()));
     }
@@ -837,6 +830,86 @@
         document.body.classList.toggle('dark');
         const isDark = document.body.classList.contains('dark');
         localStorage.setItem('bj_theme', isDark ? 'dark' : 'light');
+        syncToNativeWidget();
+    }
+
+    // =========================================================
+    // 0. 홈 화면 위젯 양방향 연동 브릿지
+    // =========================================================
+    function syncToNativeWidget() {
+        if (!(window.BulletWidget && window.BulletWidget.updateWidget)) return;
+        const today = new Date();
+        const todayStr = getStr(today);
+        const label = `${String(today.getMonth() + 1).padStart(2, '0')}.${String(today.getDate()).padStart(2, '0')} (${DAY_NAMES[today.getDay()]})`;
+        const rawList = JSON.parse(localStorage.getItem('bj_' + todayStr) || '[]');
+        // 이미지는 제외하고 가볍게 위젯으로 전달
+        const lightItems = rawList.map(item => ({
+            id: item.id,
+            groupId: item.groupId,
+            type: item.type,
+            status: item.status,
+            text: item.text || (item.image ? '[이미지 메모]' : ''),
+            updatedAt: item.updatedAt || 0
+        }));
+
+        window.BulletWidget.updateWidget({
+            date: todayStr,
+            label: label,
+            items: lightItems,
+            theme: localStorage.getItem('bj_theme') || 'light',
+            opacity: localStorage.getItem('bj_widget_opacity') || 'semi'
+        });
+    }
+
+    function applyPendingWidgetOps() {
+        return new Promise((resolve) => {
+            if (!(window.BulletWidget && window.BulletWidget.popPendingOps)) {
+                resolve(false);
+                return;
+            }
+            window.BulletWidget.popPendingOps((opsStr) => {
+                try {
+                    const ops = JSON.parse(opsStr || '[]');
+                    if (!ops.length) {
+                        resolve(false);
+                        return;
+                    }
+                    let modified = false;
+                    ops.forEach(op => {
+                        const key = 'bj_' + op.date;
+                        let list = JSON.parse(localStorage.getItem(key) || '[]');
+                        if (op.op === 'toggle') {
+                            const tgt = list.find(i => String(i.id) === String(op.id));
+                            if (tgt) {
+                                tgt.status = op.status;
+                                tgt.updatedAt = op.updatedAt || Date.now();
+                                localStorage.setItem(key, JSON.stringify(list));
+                                const isNowCompleted = (tgt.status === 'completed' || tgt.status === 'migrated_completed');
+                                if (isNowCompleted) cancelTaskNotification(tgt.id);
+                                if (tgt.groupId) syncMigratedGroupCompletion(tgt.groupId, isNowCompleted, key, tgt.id);
+                                modified = true;
+                            }
+                        } else if (op.op === 'add' && op.item) {
+                            const exists = list.some(i => String(i.id) === String(op.item.id));
+                            if (!exists) {
+                                list.push(op.item);
+                                localStorage.setItem(key, JSON.stringify(list));
+                                modified = true;
+                            }
+                        }
+                    });
+                    if (modified) {
+                        markLocalModified();
+                        renderDaily();
+                        renderMonthly();
+                        triggerDebouncedAutoSync();
+                    }
+                    resolve(modified);
+                } catch (e) {
+                    resolve(false);
+                }
+            }, () => resolve(false));
+        });
     }
 
     // =========================================================
@@ -897,14 +970,24 @@
         }
     }
 
-    document.addEventListener('deviceready', () => {
-        initKoreanImeFix();
+    document.addEventListener('deviceready', async () => {
+        await applyPendingWidgetOps();
+        syncToNativeWidget();
         if (window.cordova && cordova.plugins && cordova.plugins.notification && cordova.plugins.notification.local) {
             cordova.plugins.notification.local.hasPermission(granted => {
                 if (!granted) cordova.plugins.notification.local.requestPermission();
             });
             rescheduleAllOpenNotifications();
         }
+    }, false);
+
+    document.addEventListener('resume', async () => {
+        await applyPendingWidgetOps();
+        const mins = parseInt(localStorage.getItem('bj_sync_interval') || '0', 10);
+        if (mins > 0 && localStorage.getItem('bj_gh_token')) {
+            await syncWithGitHub(true);
+        }
+        syncToNativeWidget();
     }, false);
 
     // =========================================================
@@ -963,6 +1046,7 @@
     }
 
     function openSyncModal() {
+        document.getElementById('widget-opacity').value = localStorage.getItem('bj_widget_opacity') || 'semi';
         document.getElementById('gh-repo').value = localStorage.getItem('bj_gh_repo') || 'iluza-cpu/bullet-journal';
         document.getElementById('gh-token').value = localStorage.getItem('bj_gh_token') || '';
         document.getElementById('gh-interval').value = localStorage.getItem('bj_sync_interval') || '0';
@@ -973,14 +1057,17 @@
         document.getElementById('sync-modal').classList.remove('show');
     }
     function saveSyncSettings() {
+        const opacity = document.getElementById('widget-opacity').value || 'semi';
         const repo = document.getElementById('gh-repo').value.trim();
         const token = document.getElementById('gh-token').value.trim();
         const interval = document.getElementById('gh-interval').value;
         const alarmTime = document.getElementById('alarm-default-time').value || '09:00';
 
+        localStorage.setItem('bj_widget_opacity', opacity);
         localStorage.setItem('bj_sync_interval', interval);
         localStorage.setItem('bj_alarm_time', alarmTime);
         setupAutoSyncTimer();
+        syncToNativeWidget();
 
         if (repo && token) {
             localStorage.setItem('bj_gh_repo', repo);
@@ -989,7 +1076,7 @@
             syncWithGitHub(false);
         } else {
             closeSyncModal();
-            showToast('✔ 알림/주기 설정 저장됨');
+            showToast('✔ 위젯/알림 설정 저장됨');
         }
     }
 
@@ -1015,12 +1102,14 @@
         }, 2500);
     }
 
-    document.addEventListener('visibilitychange', () => {
+    document.addEventListener('visibilitychange', async () => {
         if (document.visibilityState === 'visible') {
+            await applyPendingWidgetOps();
             const mins = parseInt(localStorage.getItem('bj_sync_interval') || '0', 10);
             if (mins > 0 && localStorage.getItem('bj_gh_token')) {
-                syncWithGitHub(true);
+                await syncWithGitHub(true);
             }
+            syncToNativeWidget();
         }
     });
 
@@ -1119,11 +1208,9 @@
             let syncResultMsg = '동기화 완료';
 
             if (remoteData && remoteTime > localTime) {
-                // 다른 기기가 더 최근에 사용됨 -> 원격 데이터로 완전 덮어쓰기
                 replaceLocalJournalData(remoteData);
                 syncResultMsg = '최신 기기 데이터 불러옴';
             } else if (!remoteData || localTime > remoteTime) {
-                // 현재 기기가 더 최근에 사용됨 -> 현재 기기 데이터를 GitHub에 업로드
                 const payload = {
                     ...localData,
                     lastModifiedAt: localTime || Date.now()
@@ -1153,6 +1240,7 @@
             renderMonthly();
             renderNotes();
             rescheduleAllOpenNotifications();
+            syncToNativeWidget();
 
             if (!silent) showToast(`✔ ${syncResultMsg} (${nowStr})`);
         } catch (err) {
@@ -1169,10 +1257,12 @@
         const last = localStorage.getItem('bj_last_sync');
         const mins = parseInt(localStorage.getItem('bj_sync_interval') || '0', 10);
         const alarmTime = localStorage.getItem('bj_alarm_time') || '09:00';
+        const opMap = { opaque: '불투명', semi: '반투명', trans: '투명' };
+        const opLabel = opMap[localStorage.getItem('bj_widget_opacity') || 'semi'] || '반투명';
         const el = document.getElementById('sync-status-desc');
         if (!el) return;
         const autoLabel = mins > 0 ? (mins === 1440 ? '하루마다' : `${mins}분마다`) : '수동';
-        el.innerText = `자동연동: ${autoLabel} | 알림: ${alarmTime}` + (last ? ` (최근 ${last})` : '');
+        el.innerText = `연동: ${autoLabel} | 알림: ${alarmTime} | 위젯: ${opLabel}` + (last ? ` (${last})` : '');
     }
 
     // =========================================================
@@ -1295,6 +1385,7 @@
         if (monthMigrated) localStorage.setItem('bj_month_' + thisMonth, JSON.stringify(tMonthData));
         if (dailyMigrated || monthMigrated) {
             markLocalModified();
+            syncToNativeWidget();
             triggerDebouncedAutoSync();
         }
     }
@@ -1316,7 +1407,7 @@
                 let list = JSON.parse(localStorage.getItem(key) || '[]');
                 let changed = false;
                 list.forEach(item => {
-                    if (item.groupId === groupId && !(key === currentStorageKey && item.id === currentItemId)) {
+                    if (item.groupId === groupId && !(key === currentStorageKey && String(item.id) === String(currentItemId))) {
                         if (isNowCompleted) {
                             if (item.status === 'migrated') {
                                 item.status = 'migrated_completed';
@@ -1362,10 +1453,11 @@
                 markDeletedId(item.id);
                 cancelTaskNotification(item.id);
                 let newData = JSON.parse(localStorage.getItem(storageKey) || '[]');
-                newData = newData.filter(i => i.id !== item.id);
+                newData = newData.filter(i => String(i.id) !== String(item.id));
                 localStorage.setItem(storageKey, JSON.stringify(newData));
                 markLocalModified();
                 renderCallback();
+                syncToNativeWidget();
                 triggerDebouncedAutoSync();
             };
 
@@ -1458,7 +1550,7 @@
                     return;
                 }
                 let newData = JSON.parse(localStorage.getItem(storageKey) || '[]');
-                let tgt = newData.find(i => i.id === item.id);
+                let tgt = newData.find(i => String(i.id) === String(item.id));
                 if (!tgt) return;
 
                 let isNowCompleted = false;
@@ -1487,6 +1579,7 @@
                 }
 
                 renderCallback();
+                syncToNativeWidget();
                 triggerDebouncedAutoSync();
             });
         });
@@ -1606,23 +1699,24 @@
         } else if (viewId === 'monthly') renderMonthly();
         else if (viewId === 'notes') renderNotes();
 
+        syncToNativeWidget();
         triggerDebouncedAutoSync();
     }
 
     window.onload = async () => {
         applySavedTheme();
         initPageSwipeNavigation();
-        initKoreanImeFix();
         setupAutoSyncTimer();
         switchView('daily');
 
-        // 동기화가 설정되어 있으면 이관(autoMigrate)보다 먼저 최신 기기 데이터를 불러옴
+        await applyPendingWidgetOps();
         if (localStorage.getItem('bj_gh_token')) {
             await syncWithGitHub(true);
         }
         autoMigrate();
         renderDaily();
         renderMonthly();
+        syncToNativeWidget();
     };
 </script>
 </body>
