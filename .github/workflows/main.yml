@@ -104,19 +104,6 @@ jobs:
                   <source-file src="src/android/BulletWidget2x2Provider.java" target-dir="src/com/taeeun/bulletjournal" />
                   <source-file src="src/android/WidgetRemoteViewsService.java" target-dir="src/com/taeeun/bulletjournal" />
                   <source-file src="src/android/QuickAddActivity.java" target-dir="src/com/taeeun/bulletjournal" />
-
-                  <resource-file src="res/xml/widget_info_4x2.xml" target="app/src/main/res/xml/widget_info_4x2.xml" />
-                  <resource-file src="res/xml/widget_info_2x2.xml" target="app/src/main/res/xml/widget_info_2x2.xml" />
-                  <resource-file src="res/layout/widget_layout.xml" target="app/src/main/res/layout/widget_layout.xml" />
-                  <resource-file src="res/layout/widget_item.xml" target="app/src/main/res/layout/widget_item.xml" />
-                  <resource-file src="res/layout/activity_quick_add.xml" target="app/src/main/res/layout/activity_quick_add.xml" />
-
-                  <resource-file src="res/drawable/widget_bg_light_opaque.xml" target="app/src/main/res/drawable/widget_bg_light_opaque.xml" />
-                  <resource-file src="res/drawable/widget_bg_light_semi.xml" target="app/src/main/res/drawable/widget_bg_light_semi.xml" />
-                  <resource-file src="res/drawable/widget_bg_light_trans.xml" target="app/src/main/res/drawable/widget_bg_light_trans.xml" />
-                  <resource-file src="res/drawable/widget_bg_dark_opaque.xml" target="app/src/main/res/drawable/widget_bg_dark_opaque.xml" />
-                  <resource-file src="res/drawable/widget_bg_dark_semi.xml" target="app/src/main/res/drawable/widget_bg_dark_semi.xml" />
-                  <resource-file src="res/drawable/widget_bg_dark_trans.xml" target="app/src/main/res/drawable/widget_bg_dark_trans.xml" />
               </platform>
           </plugin>
           EOF
@@ -892,6 +879,7 @@ jobs:
           cordova platform add android@13.0.0
           cordova plugin add cordova-plugin-local-notification
           cordova plugin add ../widget-plugin
+          cp -r ../widget-plugin/res/* platforms/android/app/src/main/res/
           cordova build android --debug
 
       - name: 6. 완성된 APK 파일 추출
