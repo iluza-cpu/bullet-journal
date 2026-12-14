@@ -74,6 +74,10 @@ jobs:
                           <intent-filter>
                               <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                               <action android:name="com.taeeun.bulletjournal.ACTION_TOGGLE_ITEM" />
+                              <action android:name="android.intent.action.DATE_CHANGED" />
+                              <action android:name="android.intent.action.TIME_SET" />
+                              <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                              <action android:name="android.intent.action.USER_PRESENT" />
                           </intent-filter>
                           <meta-data android:name="android.appwidget.provider"
                                      android:resource="@xml/widget_info_4x2" />
@@ -84,6 +88,10 @@ jobs:
                           <intent-filter>
                               <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                               <action android:name="com.taeeun.bulletjournal.ACTION_TOGGLE_ITEM" />
+                              <action android:name="android.intent.action.DATE_CHANGED" />
+                              <action android:name="android.intent.action.TIME_SET" />
+                              <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                              <action android:name="android.intent.action.USER_PRESENT" />
                           </intent-filter>
                           <meta-data android:name="android.appwidget.provider"
                                      android:resource="@xml/widget_info_2x2" />
@@ -115,6 +123,9 @@ jobs:
           };
           exports.popPendingOps = function(success, error) {
               exec(success || function(){}, error || function(){}, 'BulletWidget', 'popPendingOps', []);
+          };
+          exports.restartIme = function(success, error) {
+              exec(success || function(){}, error || function(){}, 'BulletWidget', 'restartIme', []);
           };
           EOF
 
@@ -400,6 +411,7 @@ jobs:
               public static final String KEY_DATE = "today_date";
               public static final String KEY_LABEL = "today_label";
               public static final String KEY_ITEMS = "today_items";
+              public static final String KEY_ALL_DAYS = "all_days_map";
               public static final String KEY_THEME = "theme";
               public static final String KEY_OPACITY = "opacity";
               public static final String KEY_PENDING_OPS = "pending_ops";
@@ -420,14 +432,56 @@ jobs:
                   SharedPreferences prefs = getPrefs(ctx);
                   String savedDate = prefs.getString(KEY_DATE, "");
                   String realDate = getCurrentDateStr();
-                  if (!realDate.equals(savedDate)) {
-                      return new JSONArray();
+
+                  if (realDate.equals(savedDate)) {
+                      try {
+                          return new JSONArray(prefs.getString(KEY_ITEMS, "[]"));
+                      } catch (Exception e) {
+                          return new JSONArray();
+                      }
                   }
+
+                  // 날짜가 바뀌었을 때: 미리 저장된 오늘 일정 + 이전 날짜 미완료 할 일을 자동 반영
+                  JSONArray result = new JSONArray();
                   try {
-                      return new JSONArray(prefs.getString(KEY_ITEMS, "[]"));
+                      JSONObject allDays = new JSONObject(prefs.getString(KEY_ALL_DAYS, "{}"));
+                      JSONArray scheduled = allDays.optJSONArray(realDate);
+                      if (scheduled != null) {
+                          for (int i = 0; i < scheduled.length(); i++) {
+                              result.put(scheduled.getJSONObject(i));
+                          }
+                      }
+
+                      if (!savedDate.isEmpty() && savedDate.compareTo(realDate) < 0) {
+                          JSONArray prevItems = new JSONArray(prefs.getString(KEY_ITEMS, "[]"));
+                          for (int i = 0; i < prevItems.length(); i++) {
+                              JSONObject item = prevItems.getJSONObject(i);
+                              if ("task".equals(item.optString("type")) && "open".equals(item.optString("status"))) {
+                                  String prevText = item.optString("text", "");
+                                  boolean dup = false;
+                                  for (int j = 0; j < result.length(); j++) {
+                                      if (prevText.equals(result.getJSONObject(j).optString("text", ""))) {
+                                          dup = true;
+                                          break;
+                                      }
+                                  }
+                                  if (!dup) {
+                                      JSONObject copy = new JSONObject(item.toString());
+                                      result.put(copy);
+                                  }
+                              }
+                          }
+                      }
+
+                      prefs.edit()
+                          .putString(KEY_DATE, realDate)
+                          .putString(KEY_LABEL, getCurrentDateLabel())
+                          .putString(KEY_ITEMS, result.toString())
+                          .apply();
                   } catch (Exception e) {
-                      return new JSONArray();
+                      e.printStackTrace();
                   }
+                  return result;
               }
 
               public static void saveFromApp(Context ctx, String jsonPayload) {
@@ -437,6 +491,9 @@ jobs:
                       ed.putString(KEY_DATE, obj.optString("date", getCurrentDateStr()));
                       ed.putString(KEY_LABEL, obj.optString("label", getCurrentDateLabel()));
                       ed.putString(KEY_ITEMS, obj.optJSONArray("items") != null ? obj.optJSONArray("items").toString() : "[]");
+                      if (obj.optJSONObject("allDays") != null) {
+                          ed.putString(KEY_ALL_DAYS, obj.optJSONObject("allDays").toString());
+                      }
                       ed.putString(KEY_THEME, obj.optString("theme", "light"));
                       ed.putString(KEY_OPACITY, obj.optString("opacity", "semi"));
                       ed.apply();
@@ -558,6 +615,9 @@ jobs:
           cat << 'EOF' > widget-plugin/src/android/BulletWidgetPlugin.java
           package com.taeeun.bulletjournal;
 
+          import android.content.Context;
+          import android.view.View;
+          import android.view.inputmethod.InputMethodManager;
           import org.apache.cordova.CallbackContext;
           import org.apache.cordova.CordovaPlugin;
           import org.json.JSONArray;
@@ -574,6 +634,20 @@ jobs:
                   } else if ("popPendingOps".equals(action)) {
                       String ops = WidgetDataHelper.popPendingOps(cordova.getContext());
                       callbackContext.success(ops);
+                      return true;
+                  } else if ("restartIme".equals(action)) {
+                      cordova.getActivity().runOnUiThread(() -> {
+                          View v = webView.getView();
+                          if (v != null) {
+                              v.setFocusable(true);
+                              v.setFocusableInTouchMode(true);
+                              InputMethodManager imm = (InputMethodManager) cordova.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+                              if (imm != null) {
+                                  imm.restartInput(v);
+                              }
+                          }
+                      });
+                      callbackContext.success("ok");
                       return true;
                   }
                   return false;
@@ -608,12 +682,18 @@ jobs:
               @Override
               public void onReceive(Context context, Intent intent) {
                   super.onReceive(context, intent);
-                  if (ACTION_TOGGLE_ITEM.equals(intent.getAction())) {
+                  String action = intent.getAction();
+                  if (ACTION_TOGGLE_ITEM.equals(action)) {
                       String itemId = intent.getStringExtra("item_id");
                       if (itemId != null && !itemId.isEmpty()) {
                           WidgetDataHelper.toggleItemFromWidget(context, itemId);
                           WidgetDataHelper.refreshAllWidgets(context);
                       }
+                  } else if (Intent.ACTION_DATE_CHANGED.equals(action)
+                          || Intent.ACTION_TIME_CHANGED.equals(action)
+                          || Intent.ACTION_TIMEZONE_CHANGED.equals(action)
+                          || Intent.ACTION_USER_PRESENT.equals(action)) {
+                      WidgetDataHelper.refreshAllWidgets(context);
                   }
               }
 
