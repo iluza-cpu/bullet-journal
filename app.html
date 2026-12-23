@@ -790,7 +790,7 @@
     const SYSTEM_KEYS = [
         'bj_theme', 'bj_gh_repo', 'bj_gh_token', 'bj_deleted_ids',
         'bj_last_sync', 'bj_sync_interval', 'bj_alarm_time',
-        'bj_local_modified_at', 'bj_widget_opacity'
+        'bj_local_modified_at', 'bj_widget_opacity', 'bj_deleted_at'
     ];
 
     const getStr = (d) => {
@@ -982,7 +982,7 @@
 
     document.addEventListener('resume', async () => {
         await applyPendingWidgetOps();
-        const mins = parseInt(localStorage.getItem('bj_sync_interval') || '0', 10);
+        const mins = getSyncIntervalMins();
         if (mins > 0 && localStorage.getItem('bj_gh_token')) {
             await syncWithGitHub(true);
         }
@@ -1036,19 +1036,35 @@
     function getDeletedIds() {
         return JSON.parse(localStorage.getItem('bj_deleted_ids') || '[]');
     }
+    function getDeletedAtMap() {
+        try {
+            const m = JSON.parse(localStorage.getItem('bj_deleted_at') || '{}');
+            return (m && typeof m === 'object') ? m : {};
+        } catch (e) {
+            return {};
+        }
+    }
     function markDeletedId(id) {
         const list = getDeletedIds();
-        if (!list.includes(id)) {
+        if (!list.some(x => String(x) === String(id))) {
             list.push(id);
             localStorage.setItem('bj_deleted_ids', JSON.stringify(list));
         }
+        const delAt = getDeletedAtMap();
+        delAt[String(id)] = Date.now();
+        localStorage.setItem('bj_deleted_at', JSON.stringify(delAt));
+    }
+    // 자동 동기화 주기(분). 설정값이 없으면(새 설치 등) 하루 1회(1440분)로 동작
+    function getSyncIntervalMins() {
+        const raw = localStorage.getItem('bj_sync_interval');
+        return parseInt(raw === null ? '1440' : raw, 10) || 0;
     }
 
     function openSyncModal() {
         document.getElementById('widget-opacity').value = localStorage.getItem('bj_widget_opacity') || 'semi';
         document.getElementById('gh-repo').value = localStorage.getItem('bj_gh_repo') || 'iluza-cpu/bullet-journal';
         document.getElementById('gh-token').value = localStorage.getItem('bj_gh_token') || '';
-        document.getElementById('gh-interval').value = localStorage.getItem('bj_sync_interval') || '0';
+        document.getElementById('gh-interval').value = localStorage.getItem('bj_sync_interval') || '1440';
         document.getElementById('alarm-default-time').value = localStorage.getItem('bj_alarm_time') || '09:00';
         document.getElementById('sync-modal').classList.add('show');
     }
@@ -1081,7 +1097,7 @@
 
     function setupAutoSyncTimer() {
         if (autoSyncTimer) clearInterval(autoSyncTimer);
-        const mins = parseInt(localStorage.getItem('bj_sync_interval') || '0', 10);
+        const mins = getSyncIntervalMins();
         const token = localStorage.getItem('bj_gh_token');
         if (mins > 0 && token) {
             autoSyncTimer = setInterval(() => {
@@ -1092,7 +1108,7 @@
     }
 
     function triggerDebouncedAutoSync() {
-        const mins = parseInt(localStorage.getItem('bj_sync_interval') || '0', 10);
+        const mins = getSyncIntervalMins();
         const token = localStorage.getItem('bj_gh_token');
         if (mins <= 0 || !token) return;
         clearTimeout(editDebounceTimer);
@@ -1104,7 +1120,7 @@
     document.addEventListener('visibilitychange', async () => {
         if (document.visibilityState === 'visible') {
             await applyPendingWidgetOps();
-            const mins = parseInt(localStorage.getItem('bj_sync_interval') || '0', 10);
+            const mins = getSyncIntervalMins();
             if (mins > 0 && localStorage.getItem('bj_gh_token')) {
                 await syncWithGitHub(true);
             }
@@ -1144,6 +1160,7 @@
         return {
             lastModifiedAt: getLocalModifiedAt(),
             deletedIds: getDeletedIds(),
+            deletedAt: getDeletedAtMap(),
             entries
         };
     }
@@ -1159,10 +1176,129 @@
         keysToRemove.forEach(k => localStorage.removeItem(k));
 
         localStorage.setItem('bj_deleted_ids', JSON.stringify(remoteObj.deletedIds || []));
+        localStorage.setItem('bj_deleted_at', JSON.stringify(remoteObj.deletedAt || {}));
         Object.keys(remoteObj.entries || {}).forEach(k => {
             localStorage.setItem(k, JSON.stringify(remoteObj.entries[k]));
         });
         localStorage.setItem('bj_local_modified_at', String(remoteObj.lastModifiedAt || Date.now()));
+    }
+
+    // =========================================================
+    // 3-1. 항목별 최신 updatedAt 기준 병합 (통째 덮어쓰기 방지)
+    //   - 날짜/월/메모 항목을 id 기준으로 맞춰, 양쪽에 있으면 더 최근에
+    //     작성·수정된 항목(updatedAt이 큰 쪽)을 채택
+    //   - 한쪽에만 있고 삭제 목록(deletedIds)에 없으면 유지
+    //   - 삭제된 id는 합집합으로 처리하되, 삭제 시각(deletedAt)보다
+    //     더 늦게 수정·복원된 항목은 되살림
+    // =========================================================
+    function journalItemKey(id) {
+        return String(id);
+    }
+
+    function mergeJournalData(localData, remoteData) {
+        if (!remoteData || typeof remoteData !== 'object') {
+            return {
+                lastModifiedAt: Number(localData.lastModifiedAt) || Date.now(),
+                deletedIds: Array.isArray(localData.deletedIds) ? localData.deletedIds.slice() : [],
+                deletedAt: localData.deletedAt ? { ...localData.deletedAt } : {},
+                entries: { ...(localData.entries || {}) }
+            };
+        }
+
+        const localEntries = localData.entries || {};
+        const remoteEntries = remoteData.entries || {};
+
+        const delAt = {};
+        [remoteData.deletedAt, localData.deletedAt].forEach(m => {
+            if (!m || typeof m !== 'object') return;
+            Object.keys(m).forEach(k => {
+                const t = Number(m[k]) || 0;
+                if (!(k in delAt) || t > delAt[k]) delAt[k] = t;
+            });
+        });
+
+        const delIds = new Map();
+        [remoteData.deletedIds, localData.deletedIds].forEach(list => {
+            (Array.isArray(list) ? list : []).forEach(id => {
+                const k = journalItemKey(id);
+                if (!delIds.has(k)) delIds.set(k, id);
+            });
+        });
+
+        const mergedEntries = {};
+        const resurrected = new Set();
+        const allKeys = new Set([...Object.keys(remoteEntries), ...Object.keys(localEntries)]);
+
+        allKeys.forEach(key => {
+            const localList = Array.isArray(localEntries[key]) ? localEntries[key] : null;
+            const remoteList = Array.isArray(remoteEntries[key]) ? remoteEntries[key] : null;
+
+            if (!localList && !remoteList) {
+                const value = localEntries[key] !== undefined ? localEntries[key] : remoteEntries[key];
+                if (value !== undefined) mergedEntries[key] = value;
+                return;
+            }
+
+            const byId = new Map();
+            const order = [];
+            const put = (item, allowReplace) => {
+                if (!item || typeof item !== 'object') return;
+                const k = journalItemKey(item.id);
+                if (!byId.has(k)) {
+                    byId.set(k, item);
+                    order.push(k);
+                    return;
+                }
+                if (allowReplace) {
+                    const prev = byId.get(k);
+                    if ((Number(item.updatedAt) || 0) >= (Number(prev.updatedAt) || 0)) {
+                        byId.set(k, item);
+                    }
+                }
+            };
+            (localList || []).forEach(item => put(item, false));
+            (remoteList || []).forEach(item => put(item, true));
+
+            const mergedList = [];
+            order.forEach(k => {
+                const item = byId.get(k);
+                if (delIds.has(k)) {
+                    const delTime = delAt[k];
+                    const updated = Number(item.updatedAt) || 0;
+                    if (delTime !== undefined && updated > delTime) {
+                        mergedList.push(item);
+                        resurrected.add(k);
+                    }
+                    return;
+                }
+                mergedList.push(item);
+            });
+            mergedEntries[key] = mergedList;
+        });
+
+        const mergedDeletedIds = [];
+        delIds.forEach((id, k) => {
+            if (resurrected.has(k)) return;
+            mergedDeletedIds.push(id);
+        });
+        resurrected.forEach(k => delete delAt[k]);
+
+        return {
+            lastModifiedAt: Math.max(Number(localData.lastModifiedAt) || 0, Number(remoteData.lastModifiedAt) || 0),
+            deletedIds: mergedDeletedIds,
+            deletedAt: delAt,
+            entries: mergedEntries
+        };
+    }
+
+    function journalSnapshot(obj) {
+        if (!obj) return '';
+        const entries = {};
+        Object.keys(obj.entries || {}).sort().forEach(k => { entries[k] = obj.entries[k]; });
+        const deletedAt = {};
+        Object.keys(obj.deletedAt || {}).sort().forEach(k => { deletedAt[k] = Number(obj.deletedAt[k]) || 0; });
+        const deletedIds = (obj.deletedIds || []).map(x => String(x)).sort();
+        return JSON.stringify({ entries, deletedIds, deletedAt });
     }
 
     async function syncWithGitHub(silent = false) {
@@ -1184,51 +1320,63 @@
         };
 
         try {
-            let remoteData = null;
-            let fileSha = null;
-
-            const getRes = await fetch(apiUrl, { headers, cache: 'no-store' });
-            if (getRes.status === 200) {
-                const fileJson = await getRes.json();
-                fileSha = fileJson.sha;
-                if (fileJson.content) {
-                    remoteData = JSON.parse(base64ToUtf8(fileJson.content));
-                } else if (fileJson.download_url) {
-                    const rawRes = await fetch(fileJson.download_url, { cache: 'no-store' });
-                    remoteData = await rawRes.json();
-                }
-            } else if (getRes.status !== 404) {
-                throw new Error('GitHub 접근 실패 (토큰/저장소 확인 필요)');
-            }
-
-            const localData = collectLocalJournalData();
-            const remoteTime = remoteData ? (remoteData.lastModifiedAt || 0) : 0;
-            const localTime = localData.lastModifiedAt || 0;
             let syncResultMsg = '동기화 완료';
 
-            if (remoteData && remoteTime > localTime) {
-                replaceLocalJournalData(remoteData);
-                syncResultMsg = '최신 기기 데이터 불러옴';
-            } else if (!remoteData || localTime > remoteTime) {
-                const payload = {
-                    ...localData,
-                    lastModifiedAt: localTime || Date.now()
-                };
-                const putBody = {
-                    message: 'Sync bullet journal data',
-                    content: utf8ToBase64(JSON.stringify(payload))
-                };
-                if (fileSha) putBody.sha = fileSha;
+            for (let attempt = 0; attempt < 3; attempt++) {
+                let remoteData = null;
+                let fileSha = null;
 
-                const putRes = await fetch(apiUrl, {
-                    method: 'PUT',
-                    headers: { ...headers, 'Content-Type': 'application/json' },
-                    body: JSON.stringify(putBody)
-                });
-                if (!putRes.ok) throw new Error('GitHub 업로드 실패');
-                syncResultMsg = '현재 기기 데이터 업로드됨';
-            } else {
-                syncResultMsg = '이미 최신 상태입니다';
+                const getRes = await fetch(apiUrl, { headers, cache: 'no-store' });
+                if (getRes.status === 200) {
+                    const fileJson = await getRes.json();
+                    fileSha = fileJson.sha;
+                    if (fileJson.content) {
+                        remoteData = JSON.parse(base64ToUtf8(fileJson.content));
+                    } else if (fileJson.download_url) {
+                        const rawRes = await fetch(fileJson.download_url, { cache: 'no-store' });
+                        remoteData = await rawRes.json();
+                    }
+                } else if (getRes.status !== 404) {
+                    throw new Error('GitHub 접근 실패 (토큰/저장소 확인 필요)');
+                }
+
+                const localData = collectLocalJournalData();
+                const merged = mergeJournalData(localData, remoteData);
+                const localChanged = journalSnapshot(merged) !== journalSnapshot(localData);
+                const remoteChanged = !remoteData || journalSnapshot(merged) !== journalSnapshot(remoteData);
+
+                if (localChanged) {
+                    replaceLocalJournalData(merged);
+                } else if ((Number(localData.lastModifiedAt) || 0) !== (Number(merged.lastModifiedAt) || 0)) {
+                    localStorage.setItem('bj_local_modified_at', String(merged.lastModifiedAt || Date.now()));
+                }
+
+                if (remoteChanged) {
+                    const payload = {
+                        ...merged,
+                        lastModifiedAt: merged.lastModifiedAt || Date.now()
+                    };
+                    const putBody = {
+                        message: 'Sync bullet journal data',
+                        content: utf8ToBase64(JSON.stringify(payload))
+                    };
+                    if (fileSha) putBody.sha = fileSha;
+
+                    const putRes = await fetch(apiUrl, {
+                        method: 'PUT',
+                        headers: { ...headers, 'Content-Type': 'application/json' },
+                        body: JSON.stringify(putBody)
+                    });
+                    if (putRes.status === 409 || putRes.status === 422) {
+                        // 그사이 다른 기기가 올린 경우: 최신 원격을 다시 받아 재병합
+                        continue;
+                    }
+                    if (!putRes.ok) throw new Error('GitHub 업로드 실패');
+                    syncResultMsg = localChanged ? '최신 항목 기준으로 병합해 업로드됨' : '현재 기기 데이터 업로드됨';
+                } else {
+                    syncResultMsg = localChanged ? '최신 항목 불러옴' : '이미 최신 상태입니다';
+                }
+                break;
             }
 
             const nowStr = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
@@ -1252,9 +1400,24 @@
         }
     }
 
+    // 토큰이 아직 없을 때(새 설치 직후 등) 공개 저장소의 백업을 읽어 일정만 복원
+    async function pullPublicBackup() {
+        try {
+            const repo = localStorage.getItem('bj_gh_repo') || 'iluza-cpu/bullet-journal';
+            const res = await fetch(`https://raw.githubusercontent.com/${repo}/main/bj_backup.json?t=${Date.now()}`, { cache: 'no-store' });
+            if (!res.ok) return;
+            const remoteData = await res.json();
+            const localData = collectLocalJournalData();
+            const merged = mergeJournalData(localData, remoteData);
+            if (journalSnapshot(merged) !== journalSnapshot(localData)) {
+                replaceLocalJournalData(merged);
+            }
+        } catch (e) {}
+    }
+
     function updateSyncStatusText() {
         const last = localStorage.getItem('bj_last_sync');
-        const mins = parseInt(localStorage.getItem('bj_sync_interval') || '0', 10);
+        const mins = getSyncIntervalMins();
         const alarmTime = localStorage.getItem('bj_alarm_time') || '09:00';
         const opMap = { opaque: '불투명', semi: '반투명', trans: '투명' };
         const opLabel = opMap[localStorage.getItem('bj_widget_opacity') || 'semi'] || '반투명';
@@ -1711,6 +1874,8 @@
         await applyPendingWidgetOps();
         if (localStorage.getItem('bj_gh_token')) {
             await syncWithGitHub(true);
+        } else {
+            await pullPublicBackup();
         }
         autoMigrate();
         renderDaily();
